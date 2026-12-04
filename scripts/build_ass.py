@@ -31,6 +31,18 @@ for seg in data["segments"]:
     for w in seg.get("words", []):
         words.append({"start": w["start"], "end": w["end"], "text": w["word"].strip()})
 
+# Whisper sometimes returns word timestamps that overlap or run backwards
+# (word B "starts" before word A). Make starts monotonic and ends never earlier
+# than starts. No minimum spacing is imposed here: pushing starts forward would
+# accumulate and drift later words out of sync with the audio.
+for k, w in enumerate(words):
+    if k:
+        w["start"] = max(w["start"], words[k-1]["start"])
+    w["end"] = max(w["end"], w["start"])
+
+MIN_EVENT = 0.1   # shorter than this reads as a flash, not a highlight
+BRIDGE_GAP = 0.3  # keep a chunk on screen through pauses shorter than this
+
 chunks = [words[i:i+P["chunk"]] for i in range(0, len(words), P["chunk"])]
 
 header = f"""[Script Info]
@@ -48,13 +60,41 @@ Style: Default,{P["font"]},{P["size"]},{WHITE},&H000000FF,{OUTLINE},&H00000000,1
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
-events = []
-for chunk in chunks:
+def spans_for(chunk, next_start):
+    """(word_index, start, end) for each highlight event in a chunk.
+
+    Words too short to see are folded into a neighbour instead of flashing, and
+    a short pause before the next chunk is bridged so the screen never blinks.
+    """
     chunk_end = chunk[-1]["end"]
+    if next_start is not None and next_start - chunk_end < BRIDGE_GAP:
+        chunk_end = next_start
+    spans, carry = [], None
     for i, w in enumerate(chunk):
-        seg_start = w["start"]
-        seg_end = chunk[i+1]["start"] if i+1 < len(chunk) else chunk_end
-        if seg_end <= seg_start: seg_end = seg_start + 0.05
+        s = w["start"] if carry is None else carry
+        carry = None
+        last = i + 1 == len(chunk)
+        e = chunk_end if last else chunk[i+1]["start"]
+        if e - s < MIN_EVENT:
+            if not last:
+                if spans:
+                    spans[-1][2] = e   # previous word keeps the highlight a bit longer
+                else:
+                    carry = s          # first word: hand its time to the next word
+                continue
+            e = s + MIN_EVENT if next_start is None else min(s + MIN_EVENT, next_start)
+            if e - s < MIN_EVENT and spans:  # squeezed by the next chunk
+                spans[-1][2] = e
+                continue
+            if e <= s:
+                continue
+        spans.append([i, s, e])
+    return spans
+
+events = []
+for c, chunk in enumerate(chunks):
+    next_start = chunks[c+1][0]["start"] if c + 1 < len(chunks) else None
+    for i, seg_start, seg_end in spans_for(chunk, next_start):
         if P["highlight"]:
             parts = []
             for j, ww in enumerate(chunk):
