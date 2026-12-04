@@ -55,8 +55,13 @@ HWACCEL="-hwaccel vaapi";        PY=python3
 # Windows
 HWACCEL="-hwaccel d3d11va";      PY=python
 
-# Whisper backend (both accept the same args and emit the same JSON)
-WHISPER="whisper-ctranslate2 --device cpu --compute_type int8"   # or: WHISPER=whisper
+# Whisper backend (both accept the same args and emit the same JSON).
+# Prefer whisper-ctranslate2 when it's installed, else fall back to openai-whisper.
+if command -v whisper-ctranslate2 >/dev/null; then
+  WHISPER="whisper-ctranslate2 --device cpu --compute_type int8"
+else
+  WHISPER=whisper
+fi
 ```
 
 Leave `HWACCEL` empty if decode acceleration misbehaves — it only speeds up
@@ -265,18 +270,20 @@ required on Windows and harmless everywhere else. An absolute path inside the
 libavfilter reads the drive-letter colon as an option separator, failing with
 `Unable to parse "original_size"`. A relative filename sidesteps it.
 
+Run it in a subshell so the `cd` doesn't leak into later steps, and make sure
+`$OUTPUT` is an absolute path (a relative one would land in `/tmp/clipify`):
+
 ```bash
-cd /tmp/clipify
-ffmpeg -y -i clip_panned.mp4 -vf "subtitles=captions.ass" \
-  -c:v libx264 -preset fast -crf 20 -c:a copy "$OUTPUT.mp4"
+(cd /tmp/clipify && ffmpeg -y -i clip_panned.mp4 -vf "subtitles=captions.ass" \
+  -c:v libx264 -preset fast -crf 20 -c:a copy "$OUTPUT.mp4")
 ```
 
 ### Step 6 — Deliver
 
 - Save each output to `<source_dir>/clipify_out/` (mkdir if missing)
 - Print one line per clip: name, duration, what was funny, output path
-- Open the first output so the user can check it: `open "$OUT"` (macOS),
-  `xdg-open "$OUT"` (Linux), `cmd //c start "" "$(cygpath -w "$OUT")"` (Windows —
+- Open the first output so the user can check it: `open "$OUTPUT.mp4"` (macOS),
+  `xdg-open "$OUTPUT.mp4"` (Linux), `cmd //c start "" "$(cygpath -w "$OUTPUT.mp4")"` (Windows —
   the double slash in `//c` is required, Git Bash eats a single one)
 - Offer to iterate (different style, different ROI, swap to split-screen, retime captions)
 
